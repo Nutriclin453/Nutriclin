@@ -15,7 +15,8 @@ import {
   Info,
   X,
   Activity,
-  FileText
+  FileText,
+  TrendingUp
 } from 'lucide-react';
 import { useAuth } from '@/components/supabase-provider';
 import { useSidebar } from '@/components/sidebar-context';
@@ -35,6 +36,7 @@ export function Sidebar() {
     { icon: Apple, label: 'Dieta', href: '/dieta' },
     { icon: Dumbbell, label: 'Treinos', href: '/treinos' },
     { icon: Activity, label: 'Exame', href: '/exames' },
+    { icon: TrendingUp, label: 'Evolução', href: '/evolucao' },
     { icon: Info, label: 'Sobre', href: '/sobre' },
   ];
 

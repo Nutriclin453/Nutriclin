@@ -1,9 +1,18 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, ShoppingCart, Share2, Printer, CheckSquare, Square, ClipboardCopy } from 'lucide-react';
+import { X, ShoppingCart, Share2, Printer, CheckSquare, Square, Loader2 } from 'lucide-react';
 import { Meal } from '@/lib/diet-service';
+import {
+  toPdfSafeText,
+  sanitizePdfFilePart,
+  fitPdfSingleLine,
+  drawPdfClinicHeader,
+  drawPdfSignatureFooter,
+  triggerPdfDownload
+} from '@/lib/pdf-signature';
+import { PrintSignatureFooter } from '@/components/print-signature-footer';
 
 interface ShoppingListModalProps {
   isOpen: boolean;
@@ -191,9 +200,20 @@ export function ShoppingListModal({ isOpen, onClose, meals, patientName }: Shopp
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const jsPdfCtorRef = useRef<typeof import('jspdf').jsPDF | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    import('jspdf')
+      .then((mod) => {
+        if (active) jsPdfCtorRef.current = mod.jsPDF;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggleItem = (name: string) => {
     setCheckedItems(prev => ({
@@ -206,6 +226,132 @@ export function ShoppingListModal({ isOpen, onClose, meals, patientName }: Shopp
     (acc, key) => acc + (categorizedList as any)[key].length, 
     0
   );
+
+  const handlePrint = async () => {
+    if (isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    try {
+      const JsPDFClass = jsPdfCtorRef.current || (await import('jspdf')).jsPDF;
+      jsPdfCtorRef.current = JsPDFClass;
+
+      const doc = new JsPDFClass({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+
+      const marginX = 14;
+      const pageRight = 196;
+      const contentWidth = 182;
+      const todayFormatted = new Date().toLocaleDateString('pt-BR');
+
+      drawPdfClinicHeader(doc, 'Lista de Compras - Dieta', todayFormatted, marginX, pageRight);
+
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, 34, contentWidth, 19, 3, 3, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text('PACIENTE', 20, 40);
+      doc.text('ITENS NO CARDÁPIO', 145, 40);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      doc.text(fitPdfSingleLine(doc, patientName || 'Paciente', 118, 11), 20, 47);
+      doc.setFontSize(11);
+      doc.setTextColor(5, 150, 105);
+      doc.text(`${totalItemsCount} itens únicos`, 145, 47);
+
+      let currentY = 59;
+
+      const categoriesMeta: Array<{ key: keyof typeof categorizedList; title: string; color: [number, number, number] }> = [
+        { key: 'proteinas', title: 'Proteínas e Laticínios', color: [5, 150, 105] },
+        { key: 'carboidratos', title: 'Cereais, Carboidratos e Pães', color: [217, 119, 6] },
+        { key: 'frutasVeg', title: 'Frutas, Legumes e Hortaliças', color: [225, 29, 72] },
+        { key: 'gorduras', title: 'Gorduras Saudáveis e Oleaginosas', color: [13, 148, 136] },
+        { key: 'outros', title: 'Outros / Suplementos / Temperos', color: [79, 70, 229] }
+      ];
+
+      if (totalItemsCount === 0) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(10);
+        doc.setTextColor(148, 163, 184);
+        doc.text('Nenhum alimento cadastrado no plano alimentar.', marginX, currentY + 8);
+        currentY += 18;
+      } else {
+        for (const cat of categoriesMeta) {
+          const items = categorizedList[cat.key];
+          if (!items || items.length === 0) continue;
+
+          const rows = Math.ceil(items.length / 2);
+          const cardH = 12 + rows * 6.5 + 3;
+
+          if (currentY + cardH > 250) {
+            doc.addPage();
+            currentY = 18;
+          }
+
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.3);
+          doc.roundedRect(marginX, currentY, contentWidth, cardH, 2.5, 2.5, 'FD');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(cat.color[0], cat.color[1], cat.color[2]);
+          doc.text(toPdfSafeText(cat.title.toUpperCase()), 19, currentY + 6.8);
+
+          doc.setDrawColor(241, 245, 249);
+          doc.setLineWidth(0.25);
+          doc.line(19, currentY + 9.2, 191, currentY + 9.2);
+
+          items.forEach((item, idx) => {
+            const col = idx % 2;
+            const row = Math.floor(idx / 2);
+            const ix = col === 0 ? 19.5 : 107;
+            const iy = currentY + 15 + row * 6.5;
+            const checked = Boolean(checkedItems[item]);
+
+            doc.setDrawColor(148, 163, 184);
+            doc.setLineWidth(0.3);
+            doc.rect(ix, iy - 3.1, 3.3, 3.3);
+            if (checked) {
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(7.5);
+              doc.setTextColor(5, 150, 105);
+              doc.text('X', ix + 0.65, iy - 0.5);
+            }
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8.5);
+            doc.setTextColor(checked ? 148 : 30, checked ? 163 : 41, checked ? 184 : 59);
+            doc.text(fitPdfSingleLine(doc, item, 78, 8.5), ix + 5.2, iy - 0.3);
+          });
+
+          currentY += cardH + 4;
+        }
+      }
+
+      drawPdfSignatureFooter(
+        doc,
+        currentY,
+        'Lista de compras nutricional gerada pelo sistema CRN Nutrição.',
+        marginX,
+        pageRight
+      );
+
+      const fileName = `lista_compras_${sanitizePdfFilePart(patientName)}_${new Date().toLocaleDateString('en-CA')}.pdf`;
+      triggerPdfDownload(doc, fileName);
+    } catch (err) {
+      console.error('Erro ao gerar PDF da lista de compras:', err);
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -327,6 +473,10 @@ export function ShoppingListModal({ isOpen, onClose, meals, patientName }: Shopp
                   })}
                 </>
               )}
+
+              <div className="hidden print:block pt-4 bg-white">
+                <PrintSignatureFooter description="Lista de compras nutricional gerada pelo sistema CRN Nutrição." />
+              </div>
             </div>
 
             {/* Footer Control Bar */}
@@ -352,11 +502,13 @@ export function ShoppingListModal({ isOpen, onClose, meals, patientName }: Shopp
                 </button>
 
                 <button 
+                  type="button"
                   onClick={handlePrint}
-                  className="bg-primary text-on-primary px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 hover:brightness-110 shadow-lg shadow-primary/20 transition-all"
+                  disabled={isGeneratingPdf}
+                  className="bg-primary text-on-primary px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 hover:brightness-110 shadow-lg shadow-primary/20 transition-all disabled:opacity-60"
                 >
-                  <Printer size={14} />
-                  Imprimir
+                  {isGeneratingPdf ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+                  {isGeneratingPdf ? 'Gerando PDF...' : 'Imprimir PDF'}
                 </button>
               </div>
             </div>

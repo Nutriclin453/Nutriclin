@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { DashboardLayout } from "@/components/dashboard-layout";
 import {
   Apple,
@@ -14,6 +14,7 @@ import {
   Droplet,
   Coffee,
   CheckCircle2,
+  AlertCircle,
   ListRestart,
   Wheat,
   Drumstick,
@@ -34,6 +35,15 @@ import { setForceMock } from "@/lib/mock-db";
 import { ShoppingListModal } from "@/components/shopping-list-modal";
 import { SubstitutionGuide } from "@/components/substitution-guide";
 import { ClinicalTemplateManager } from "@/components/clinical-template-manager";
+import {
+  toPdfSafeText,
+  sanitizePdfFilePart,
+  fitPdfSingleLine,
+  drawPdfClinicHeader,
+  drawPdfSignatureFooter,
+  triggerPdfDownload
+} from "@/lib/pdf-signature";
+import { PrintSignatureFooter } from "@/components/print-signature-footer";
 
 const parseMealItem = (itemText: string) => {
   const numRegex = /^([\d.,]+)/;
@@ -457,6 +467,21 @@ export default function Dieta() {
     qty: string;
     customName: string;
   } | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfFeedback, setPdfFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const jsPdfCtorRef = useRef<typeof import("jspdf").jsPDF | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    import("jspdf")
+      .then((mod) => {
+        if (active) jsPdfCtorRef.current = mod.jsPDF;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!authLoading && user) {
@@ -793,6 +818,236 @@ export default function Dieta() {
   });
   const subtitle = `Planejamento ${goal} - Fase 1 (${currentDateFormatted})`;
 
+  const handlePrintDietPdf = async () => {
+    if (!selectedPatientId || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfFeedback(null);
+
+    try {
+      const JsPDFClass = jsPdfCtorRef.current || (await import("jspdf")).jsPDF;
+      jsPdfCtorRef.current = JsPDFClass;
+
+      const doc = new JsPDFClass({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+        compress: true
+      });
+
+      const marginX = 14;
+      const pageRight = 196;
+      const contentWidth = 182;
+      const patientNameStr = patients.find((p) => p.id === selectedPatientId)?.name || "Paciente";
+
+      // 1. Clinic Header
+      drawPdfClinicHeader(doc, "Plano Alimentar Prescrito", currentDateFormatted, marginX, pageRight);
+
+      // 2. Patient & Goal Card
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, 34, contentWidth, 21, 3, 3, "FD");
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text("PACIENTE", 20, 40.5);
+      doc.text("OBJETIVO DO PLANO", 125, 40.5);
+
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(30, 41, 59);
+      doc.text(fitPdfSingleLine(doc, patientNameStr, 100, 11.5), 20, 47.5);
+      doc.text(fitPdfSingleLine(doc, goal || "-", 65, 11.5), 125, 47.5);
+
+      // 3. Macros Summary Card
+      const macroTopY = 59;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, macroTopY, contentWidth, 31, 3, 3, "FD");
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(toPdfSafeText("DISTRIBUIÇÃO NUTRICIONAL DIÁRIA"), 19, macroTopY + 6.5);
+      doc.line(19, macroTopY + 9, 191, macroTopY + 9);
+
+      const macroBoxes: Array<{ label: string; value: string; color: [number, number, number] }> = [
+        { label: "Meta Calórica", value: `${totalCalories} kcal`, color: [30, 41, 59] },
+        { label: "Proteínas", value: `${macros.protein}g (${macros.proteinPct}%)`, color: [5, 150, 105] },
+        { label: "Carboidratos", value: `${macros.carbs}g (${macros.carbsPct}%)`, color: [217, 119, 6] },
+        { label: "Gorduras", value: `${macros.fats}g (${macros.fatsPct}%)`, color: [225, 29, 72] },
+        { label: "Hidratação", value: `${macros.hydration ?? 3.5} L`, color: [2, 132, 199] }
+      ];
+
+      const boxGap = 2.5;
+      const boxW = (172 - boxGap * 4) / 5;
+      macroBoxes.forEach((mb, idx) => {
+        const bx = 19 + idx * (boxW + boxGap);
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.25);
+        doc.roundedRect(bx, macroTopY + 11.5, boxW, 16, 2, 2, "FD");
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6.2);
+        doc.setTextColor(148, 163, 184);
+        doc.text(toPdfSafeText(mb.label.toUpperCase()), bx + boxW / 2, macroTopY + 17, { align: "center" });
+
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(mb.color[0], mb.color[1], mb.color[2]);
+        doc.text(fitPdfSingleLine(doc, mb.value, boxW - 3, 9.5), bx + boxW / 2, macroTopY + 23.5, { align: "center" });
+      });
+
+      let currentY = 96;
+
+      // 4. Meals Listing
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(toPdfSafeText("REFEIÇÕES RECOMENDADAS"), marginX, currentY);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.line(marginX, currentY + 2, pageRight, currentY + 2);
+      currentY += 6;
+
+      for (const meal of meals) {
+        const itemsList = meal.items || [];
+        const rowsCount = Math.max(1, Math.ceil(itemsList.length / 2));
+        const cardH = 14 + rowsCount * 5.6 + 3;
+
+        if (currentY + cardH > 250) {
+          doc.addPage();
+          currentY = 18;
+        }
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(marginX, currentY, contentWidth, cardH, 2.5, 2.5, "FD");
+
+        // Time badge
+        doc.setFillColor(236, 253, 245);
+        doc.roundedRect(19, currentY + 3, 16, 6.5, 1.5, 1.5, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8);
+        doc.setTextColor(6, 95, 70);
+        doc.text(toPdfSafeText(meal.time || "00:00"), 27, currentY + 7.5, { align: "center" });
+
+        // Meal name
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        doc.text(fitPdfSingleLine(doc, meal.name, 95, 10), 38, currentY + 7.6);
+
+        // Tag + Kcal
+        if (meal.tag) {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(6.5);
+          doc.setTextColor(71, 85, 105);
+          doc.text(toPdfSafeText(meal.tag), 168, currentY + 7.4, { align: "right" });
+        }
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`${meal.kcal || 0} kcal`, 191, currentY + 7.5, { align: "right" });
+
+        doc.setDrawColor(241, 245, 249);
+        doc.setLineWidth(0.25);
+        doc.line(19, currentY + 11, 191, currentY + 11);
+
+        if (itemsList.length === 0) {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(8);
+          doc.setTextColor(148, 163, 184);
+          doc.text("Nenhum item adicionado a esta refeicao.", 19, currentY + 16.5);
+        } else {
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(8.5);
+          doc.setTextColor(51, 65, 85);
+          itemsList.forEach((item, idx) => {
+            const col = idx % 2;
+            const row = Math.floor(idx / 2);
+            const ix = col === 0 ? 20 : 107;
+            const iy = currentY + 16.5 + row * 5.6;
+            doc.setTextColor(16, 185, 129);
+            doc.text("-", ix, iy);
+            doc.setTextColor(51, 65, 85);
+            doc.text(fitPdfSingleLine(doc, item, 81, 8.5), ix + 3, iy);
+          });
+        }
+
+        currentY += cardH + 3.5;
+      }
+
+      // 5. General Notes
+      const trimmedNotes = notes.trim();
+      if (trimmedNotes) {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.8);
+        const noteLines: string[] = doc.splitTextToSize(toPdfSafeText(trimmedNotes), 172);
+        const lineStep = 4.5;
+        const neededH = Math.max(16, 12 + noteLines.length * lineStep);
+
+        if (currentY + neededH > 250) {
+          doc.addPage();
+          currentY = 18;
+        }
+
+        const boxH = Math.min(neededH, 250 - currentY);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(marginX, currentY, contentWidth, boxH, 2.5, 2.5, "FD");
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(toPdfSafeText("ORIENTAÇÕES GERAIS E OBSERVAÇÕES"), 19, currentY + 6.5);
+        doc.line(19, currentY + 8.8, 191, currentY + 8.8);
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.8);
+        doc.setTextColor(51, 65, 85);
+        let ly = currentY + 14;
+        for (const line of noteLines) {
+          if (ly > 246) {
+            doc.addPage();
+            currentY = 18;
+            ly = 22;
+          }
+          doc.text(line, 19, ly);
+          ly += lineStep;
+        }
+        currentY = Math.max(currentY + boxH, ly + 3);
+      }
+
+      // 6. Signature Footer
+      drawPdfSignatureFooter(
+        doc,
+        currentY,
+        "Plano alimentar gerado digitalmente pelo sistema CRN Nutrição.",
+        marginX,
+        pageRight
+      );
+
+      const fileName = `plano_alimentar_${sanitizePdfFilePart(patientNameStr)}_${new Date().toLocaleDateString("en-CA")}.pdf`;
+      triggerPdfDownload(doc, fileName);
+      setPdfFeedback({
+        type: "success",
+        message: `PDF "${fileName}" assinado e salvo com sucesso.`
+      });
+    } catch (err) {
+      console.error("Erro ao gerar PDF da dieta:", err);
+      setPdfFeedback({
+        type: "error",
+        message: "Não foi possível gerar o PDF do plano alimentar. Tente novamente."
+      });
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
   return (
     <DashboardLayout>
       <motion.div
@@ -818,7 +1073,7 @@ export default function Dieta() {
               {subtitle}
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center flex-wrap gap-3">
             <button
               onClick={() => setIsShoppingListOpen(true)}
               disabled={!selectedPatientId || meals.length === 0}
@@ -829,12 +1084,13 @@ export default function Dieta() {
               Lista de Compras
             </button>
             <button
-              onClick={() => window.print()}
-              disabled={!selectedPatientId}
+              type="button"
+              onClick={handlePrintDietPdf}
+              disabled={!selectedPatientId || isGeneratingPdf}
               className="bg-surface-container-highest text-on-surface hover:text-primary px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 hover:bg-surface-dim transition-all border border-outline-variant disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <FileText size={18} />
-              Imprimir PDF
+              {isGeneratingPdf ? <Loader2 size={18} className="animate-spin text-primary" /> : <FileText size={18} />}
+              {isGeneratingPdf ? "Gerando PDF..." : "Imprimir PDF"}
             </button>
             <button
               onClick={handleSave}
@@ -850,6 +1106,28 @@ export default function Dieta() {
             </button>
           </div>
         </div>
+
+        {pdfFeedback && (
+          <div
+            className={`p-4 rounded-xl text-sm font-bold flex items-center justify-between gap-3 border ${
+              pdfFeedback.type === "success"
+                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-500"
+                : "bg-error/10 border-error/25 text-error"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {pdfFeedback.type === "success" ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+              <span>{pdfFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPdfFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/10 transition-colors"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
         {saveSuccess && (
           <div className="bg-emerald-500/10 border border-emerald-500/20 p-4 rounded-xl text-emerald-500 text-sm font-bold flex items-center gap-2">
@@ -1654,15 +1932,7 @@ export default function Dieta() {
           )}
 
           {/* Signatures */}
-          <div className="pt-12 flex justify-between items-end border-t border-slate-200 text-xs text-slate-400">
-            <div>
-              <p>Documento gerado digitalmente pelo sistema CRN Nutrição.</p>
-              <p>© 2026 CRN Nutrição - Dr. Antônio Feitoza.</p>
-            </div>
-            <div className="text-right border-t border-dashed border-slate-400 pt-2 w-48">
-              <p className="font-bold text-slate-600">Assinatura do Profissional</p>
-            </div>
-          </div>
+          <PrintSignatureFooter description="Plano alimentar gerado digitalmente pelo sistema CRN Nutrição." />
         </div>
       )}
 

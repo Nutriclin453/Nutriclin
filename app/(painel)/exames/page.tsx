@@ -2,10 +2,19 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Activity, Plus, Trash2, Printer, Search, X, Upload, FileText, Loader2 } from 'lucide-react';
+import { Activity, Plus, Trash2, Printer, Search, X, Upload, FileText, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { DashboardLayout } from '@/components/dashboard-layout';
 import { useAuth } from '@/components/supabase-provider';
 import { Patient, PatientService } from '@/lib/patient-service';
+import {
+  toPdfSafeText,
+  sanitizePdfFilePart,
+  fitPdfSingleLine,
+  drawPdfClinicHeader,
+  drawPdfSignatureFooter,
+  triggerPdfDownload
+} from '@/lib/pdf-signature';
+import { PrintSignatureFooter } from '@/components/print-signature-footer';
 
 export default function ExamesPage() {
   const { user, loading: authLoading } = useAuth();
@@ -34,6 +43,21 @@ export default function ExamesPage() {
   });
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfFeedback, setPdfFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const jsPdfCtorRef = useRef<typeof import('jspdf').jsPDF | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    import('jspdf')
+      .then((mod) => {
+        if (active) jsPdfCtorRef.current = mod.jsPDF;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleDeleteExam = (id: string) => {
     if (confirm('Tem certeza que deseja excluir este registro de exame?')) {
@@ -188,6 +212,155 @@ export default function ExamesPage() {
     }
   };
 
+  const handlePrintExamsPdf = async () => {
+    if (!selectedPatientId || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfFeedback(null);
+
+    try {
+      const JsPDFClass = jsPdfCtorRef.current || (await import('jspdf')).jsPDF;
+      jsPdfCtorRef.current = JsPDFClass;
+
+      const doc = new JsPDFClass({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+
+      const marginX = 14;
+      const pageRight = 196;
+      const contentWidth = 182;
+      const todayFormatted = new Date().toLocaleDateString('pt-BR');
+      const patientNameStr = patients.find(p => p.id === selectedPatientId)?.name || 'Paciente';
+
+      drawPdfClinicHeader(doc, 'Histórico de Exames Laboratoriais', todayFormatted, marginX, pageRight);
+
+      // Patient Card
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, 34, contentWidth, 21, 3, 3, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text('PACIENTE', 20, 40.5);
+      doc.text('EXAMES REGISTRADOS', 142, 40.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      doc.text(fitPdfSingleLine(doc, patientNameStr, 115, 11.5), 20, 47.5);
+      doc.setFontSize(11);
+      doc.setTextColor(5, 150, 105);
+      doc.text(`${exams.length} registro(s)`, 142, 47.5);
+
+      let currentY = 61;
+
+      const drawExamHeader = (yPos: number) => {
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.25);
+        doc.rect(marginX, yPos, contentWidth, 7.5, 'FD');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(100, 116, 139);
+        doc.text('DATA', 18, yPos + 5);
+        doc.text('TIPO DE EXAME', 48, yPos + 5);
+        doc.text(toPdfSafeText('ANOTAÇÕES E RESULTADOS'), 108, yPos + 5);
+      };
+
+      drawExamHeader(currentY);
+      currentY += 7.5;
+
+      if (exams.length === 0) {
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.2);
+        doc.rect(marginX, currentY, contentWidth, 14, 'FD');
+
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(9);
+        doc.setTextColor(148, 163, 184);
+        doc.text('Nenhum exame registrado para este paciente.', 105, currentY + 8.5, { align: 'center' });
+        currentY += 18;
+      } else {
+        for (const exam of exams) {
+          const examDateStr = (() => {
+            if (!exam.date) return '-';
+            const parsed = new Date(`${exam.date}T12:00:00`);
+            return isNaN(parsed.getTime()) ? String(exam.date) : parsed.toLocaleDateString('pt-BR');
+          })();
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.2);
+          const noteLines: string[] = doc.splitTextToSize(toPdfSafeText(exam.notes || '-'), 84);
+          const typeLines: string[] = doc.splitTextToSize(toPdfSafeText(exam.type || '-'), 55);
+          const maxLines = Math.max(1, noteLines.length, typeLines.length);
+          const rowH = Math.max(10, 4.5 + maxLines * 4.2);
+
+          if (currentY + rowH > 250) {
+            doc.addPage();
+            currentY = 18;
+            drawExamHeader(currentY);
+            currentY += 7.5;
+          }
+
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.2);
+          doc.rect(marginX, currentY, contentWidth, rowH, 'FD');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.5);
+          doc.setTextColor(51, 65, 85);
+          doc.text(toPdfSafeText(examDateStr), 18, currentY + 6);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.8);
+          doc.setTextColor(15, 23, 42);
+          typeLines.forEach((tl, idx) => {
+            doc.text(tl, 48, currentY + 6 + idx * 4.2);
+          });
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.2);
+          doc.setTextColor(71, 85, 105);
+          noteLines.forEach((nl, idx) => {
+            doc.text(nl, 108, currentY + 6 + idx * 4.2);
+          });
+
+          currentY += rowH;
+        }
+        currentY += 6;
+      }
+
+      drawPdfSignatureFooter(
+        doc,
+        currentY,
+        'Relatório de exames gerado digitalmente pelo sistema CRN Nutrição.',
+        marginX,
+        pageRight
+      );
+
+      const fileName = `historico_exames_${sanitizePdfFilePart(patientNameStr)}_${new Date().toLocaleDateString('en-CA')}.pdf`;
+      triggerPdfDownload(doc, fileName);
+      setPdfFeedback({
+        type: 'success',
+        message: `PDF "${fileName}" assinado e salvo com sucesso.`
+      });
+    } catch (err) {
+      console.error('Erro ao gerar PDF de exames:', err);
+      setPdfFeedback({
+        type: 'error',
+        message: 'Não foi possível gerar o PDF do histórico de exames. Tente novamente.'
+      });
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
   if (authLoading) {
     return (
       <DashboardLayout>
@@ -212,14 +385,18 @@ export default function ExamesPage() {
           </div>
           <div className="flex items-center gap-3">
             <button 
-              onClick={() => window.print()}
-              disabled={!selectedPatientId}
+              onClick={handlePrintExamsPdf}
+              disabled={!selectedPatientId || isGeneratingPdf}
               type="button"
               id="btn-imprimir"
               className="bg-surface-container-high border border-outline-variant text-on-surface px-6 py-3 rounded-xl font-bold hover:bg-surface-dim active:scale-95 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Printer size={20} className="text-on-surface-variant" />
-              Imprimir Histórico
+              {isGeneratingPdf ? (
+                <Loader2 size={20} className="animate-spin text-primary" />
+              ) : (
+                <Printer size={20} className="text-on-surface-variant" />
+              )}
+              {isGeneratingPdf ? 'Gerando PDF...' : 'Imprimir Histórico'}
             </button>
             <button 
               onClick={() => setIsModalOpen(true)}
@@ -231,6 +408,28 @@ export default function ExamesPage() {
             </button>
           </div>
         </div>
+
+        {pdfFeedback && (
+          <div
+            className={`p-4 rounded-xl text-sm font-bold flex items-center justify-between gap-3 border print:hidden ${
+              pdfFeedback.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+                : 'bg-error/10 border-error/25 text-error'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {pdfFeedback.type === 'success' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+              <span>{pdfFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPdfFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/10 transition-colors"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
         <div className="bg-surface-container p-4 md:p-6 rounded-xl border border-outline-variant print:hidden">
            <div className="space-y-2 max-w-sm">
@@ -308,6 +507,9 @@ export default function ExamesPage() {
                     )}
                   </tbody>
                </table>
+             </div>
+             <div className="hidden print:block px-2 pb-4 bg-white">
+               <PrintSignatureFooter description="Relatório de exames gerado digitalmente pelo sistema CRN Nutrição." />
              </div>
           </div>
         ) : (

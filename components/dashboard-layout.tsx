@@ -181,7 +181,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 print:h-auto print:overflow-visible">
+    <div className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 print:block print:h-auto print:overflow-visible">
       <div className="print:hidden">
         <Sidebar />
       </div>

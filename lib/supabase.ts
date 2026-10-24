@@ -164,6 +164,12 @@ export const createBrowserSupabase = () => {
           clearStaleSession();
           client.auth.signOut().catch(() => {});
           return { data: { user: null }, error: null };
+        } else if (
+          msg.includes('Auth session missing') ||
+          msg.includes('session missing') ||
+          msg.includes('session_not_found')
+        ) {
+          return { data: { user: null }, error: null };
         }
       }
       return res;
@@ -177,6 +183,12 @@ export const createBrowserSupabase = () => {
          console.warn('Stale session exception in wrapped getUser, clearing local storage:', msg);
          clearStaleSession();
          client.auth.signOut().catch(() => {});
+         return { data: { user: null }, error: null };
+      } else if (
+         msg.includes('Auth session missing') ||
+         msg.includes('session missing') ||
+         msg.includes('session_not_found')
+      ) {
          return { data: { user: null }, error: null };
       }
       throw err;
@@ -198,6 +210,12 @@ export const createBrowserSupabase = () => {
           clearStaleSession();
           client.auth.signOut().catch(() => {});
           return { data: { session: null }, error: null };
+        } else if (
+          msg.includes('Auth session missing') ||
+          msg.includes('session missing') ||
+          msg.includes('session_not_found')
+        ) {
+          return { data: { session: null }, error: null };
         }
       }
       return res;
@@ -211,6 +229,12 @@ export const createBrowserSupabase = () => {
          console.warn('Stale session exception in wrapped getSession, clearing local storage:', msg);
          clearStaleSession();
          client.auth.signOut().catch(() => {});
+         return { data: { session: null }, error: null };
+      } else if (
+         msg.includes('Auth session missing') ||
+         msg.includes('session missing') ||
+         msg.includes('session_not_found')
+      ) {
          return { data: { session: null }, error: null };
       }
       throw err;

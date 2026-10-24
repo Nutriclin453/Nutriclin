@@ -54,8 +54,7 @@ export const DietService = {
         }
       }
       if (userError || !userData.user) {
-        if (!process.env.NEXT_PUBLIC_SUPABASE_URL) return [];
-        throw new Error('User not authenticated');
+        return [];
       }
 
       const { data, error } = await supabase

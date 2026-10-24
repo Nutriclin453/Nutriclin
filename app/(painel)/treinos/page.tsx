@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { DashboardLayout } from '@/components/dashboard-layout';
 import { 
   Dumbbell, 
@@ -19,13 +19,25 @@ import {
   MessageCircle,
   BarChart3,
   Scale,
-  Loader2
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  X
 } from 'lucide-react';
 import { Patient, PatientService } from '@/lib/patient-service';
 import { WorkoutService, Exercise, WorkoutPlan } from '@/lib/workout-service';
 import { useAuth } from '@/components/supabase-provider';
 import { setForceMock } from '@/lib/mock-db';
 import { ClinicalTemplateManager } from '@/components/clinical-template-manager';
+import {
+  toPdfSafeText,
+  sanitizePdfFilePart,
+  fitPdfSingleLine,
+  drawPdfClinicHeader,
+  drawPdfSignatureFooter,
+  triggerPdfDownload
+} from '@/lib/pdf-signature';
+import { PrintSignatureFooter } from '@/components/print-signature-footer';
 
 const EXERCISE_DATABASE: Record<string, { name: string; image: string }[]> = {
   'Peito': [
@@ -146,6 +158,21 @@ export default function Treinos() {
   const [planId, setPlanId] = useState<string | undefined>(undefined);
 
   const [workouts, setWorkouts] = useState<Exercise[]>([]);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfFeedback, setPdfFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const jsPdfCtorRef = useRef<typeof import('jspdf').jsPDF | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    import('jspdf')
+      .then((mod) => {
+        if (active) jsPdfCtorRef.current = mod.jsPDF;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!authLoading && user) {
@@ -236,11 +263,182 @@ export default function Treinos() {
   };
 
 
-  const handlePrint = () => {
-    if (typeof window !== 'undefined') {
-      window.print();
+  const handlePrint = async () => {
+    if (!selectedPatientId || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfFeedback(null);
+
+    try {
+      const JsPDFClass = jsPdfCtorRef.current || (await import('jspdf')).jsPDF;
+      jsPdfCtorRef.current = JsPDFClass;
+
+      const doc = new JsPDFClass({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+
+      const marginX = 14;
+      const pageRight = 196;
+      const contentWidth = 182;
+      const todayFormatted = new Date().toLocaleDateString('pt-BR');
+      const patientNameStr = patients.find(p => p.id === selectedPatientId)?.name || 'Paciente';
+
+      drawPdfClinicHeader(doc, 'Plano de Treinamento', todayFormatted, marginX, pageRight);
+
+      // Patient & Frequency card
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginX, 34, contentWidth, 21, 3, 3, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(148, 163, 184);
+      doc.text('PACIENTE', 20, 40.5);
+      doc.text('FREQUÊNCIA / DIVISÃO', 115, 40.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(30, 41, 59);
+      doc.text(fitPdfSingleLine(doc, patientNameStr, 90, 11.5), 20, 47.5);
+      doc.text(fitPdfSingleLine(doc, frequency, 75, 9.5), 115, 47.5);
+
+      let currentY = 61;
+
+      const configuredTabs = FREQUENCY_OPTIONS[frequency as keyof typeof FREQUENCY_OPTIONS] || ['Treino A'];
+      const extraTabs = Array.from(new Set(workouts.map(w => w.treino))).filter(
+        t => Boolean(t) && !configuredTabs.includes(t)
+      );
+      const allTabs = [...configuredTabs, ...extraTabs];
+      let hasAnyExercise = false;
+
+      for (const tabName of allTabs) {
+        const tabExercises = workouts.filter(ex => ex.treino === tabName);
+        if (tabExercises.length === 0) continue;
+        hasAnyExercise = true;
+
+        if (currentY + 26 > 250) {
+          doc.addPage();
+          currentY = 18;
+        }
+
+        // Dark Workout Tab Banner
+        doc.setFillColor(15, 23, 42);
+        doc.roundedRect(marginX, currentY, contentWidth, 9, 2, 2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text(toPdfSafeText(tabName.toUpperCase()), 19, currentY + 6.1);
+        doc.setFontSize(7.5);
+        doc.setTextColor(16, 185, 129);
+        doc.text(`${tabExercises.length} exercicio(s)`, 191, currentY + 6, { align: 'right' });
+        currentY += 10.5;
+
+        // Table Header
+        const drawWorkoutTableHeader = (yPos: number) => {
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.25);
+          doc.rect(marginX, yPos, contentWidth, 7, 'FD');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(toPdfSafeText('EXERCÍCIO / GRUPO'), 18, yPos + 4.6);
+          doc.text(toPdfSafeText('SÉRIES'), 102, yPos + 4.6, { align: 'center' });
+          doc.text('REPS', 119, yPos + 4.6, { align: 'center' });
+          doc.text('PAUSA', 136, yPos + 4.6, { align: 'center' });
+          doc.text(toPdfSafeText('OBSERVAÇÕES'), 147, yPos + 4.6);
+        };
+
+        drawWorkoutTableHeader(currentY);
+        currentY += 7;
+
+        for (const ex of tabExercises) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.8);
+          const noteLines: string[] = doc.splitTextToSize(toPdfSafeText(ex.notes || '-'), 45);
+          const rowH = Math.max(11.5, 5.5 + noteLines.length * 4);
+
+          if (currentY + rowH > 250) {
+            doc.addPage();
+            currentY = 18;
+            drawWorkoutTableHeader(currentY);
+            currentY += 7;
+          }
+
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.2);
+          doc.rect(marginX, currentY, contentWidth, rowH, 'FD');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.8);
+          doc.setTextColor(15, 23, 42);
+          doc.text(fitPdfSingleLine(doc, ex.name, 74, 8.8), 18, currentY + 5);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.5);
+          doc.setTextColor(5, 150, 105);
+          doc.text(toPdfSafeText((ex.subtitle || '').toUpperCase()), 18, currentY + 9);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.5);
+          doc.setTextColor(30, 41, 59);
+          doc.text(toPdfSafeText(ex.sets || '-'), 102, currentY + 6.5, { align: 'center' });
+          doc.text(toPdfSafeText(ex.reps || '-'), 119, currentY + 6.5, { align: 'center' });
+          doc.text(toPdfSafeLineSafe(ex.rest || '-'), 136, currentY + 6.5, { align: 'center' });
+
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(7.6);
+          doc.setTextColor(100, 116, 139);
+          noteLines.forEach((nl, nIdx) => {
+            doc.text(nl, 147, currentY + 5.2 + nIdx * 3.8);
+          });
+
+          currentY += rowH;
+        }
+
+        currentY += 6;
+      }
+
+      if (!hasAnyExercise) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(9.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text('Nenhum exercicio prescrito neste protocolo ate o momento.', marginX, currentY + 6);
+        currentY += 16;
+      }
+
+      drawPdfSignatureFooter(
+        doc,
+        currentY,
+        'Protocolo de treinamento gerado digitalmente pelo sistema CRN Nutrição.',
+        marginX,
+        pageRight
+      );
+
+      const fileName = `plano_treino_${sanitizePdfFilePart(patientNameStr)}_${new Date().toLocaleDateString('en-CA')}.pdf`;
+      triggerPdfDownload(doc, fileName);
+      setPdfFeedback({
+        type: 'success',
+        message: `PDF "${fileName}" assinado e salvo com sucesso.`
+      });
+    } catch (err) {
+      console.error('Erro ao gerar PDF do treino:', err);
+      setPdfFeedback({
+        type: 'error',
+        message: 'Não foi possível gerar o PDF do plano de treino. Tente novamente.'
+      });
+    } finally {
+      setIsGeneratingPdf(false);
     }
   };
+
+  function toPdfSafeLineSafe(val: string) {
+    return toPdfSafeText(val);
+  }
 
   const filteredExercises = workouts.filter(ex => ex.treino === activeTab);
 
@@ -324,12 +522,13 @@ export default function Treinos() {
           <div className="flex items-center gap-3">
             <button 
               id="btn-imprimir"
-              onClick={() => window.print()}
+              onClick={handlePrint}
+              disabled={!selectedPatientId || isGeneratingPdf}
               type="button"
-              className="bg-zinc-800 hover:bg-zinc-700 text-white px-6 py-4 rounded-xl font-bold flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-lg"
+              className="bg-zinc-800 hover:bg-zinc-700 text-white px-6 py-4 rounded-xl font-bold flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Printer size={18} />
-              Imprimir Plano
+              {isGeneratingPdf ? <Loader2 size={18} className="animate-spin text-emerald-400" /> : <Printer size={18} />}
+              {isGeneratingPdf ? 'Gerando PDF...' : 'Imprimir Plano'}
             </button>
             <button 
               onClick={() => {
@@ -365,6 +564,28 @@ export default function Treinos() {
             </button>
           </div>
         </div>
+
+        {pdfFeedback && (
+          <div
+            className={`p-4 rounded-xl text-sm font-bold flex items-center justify-between gap-3 border ${
+              pdfFeedback.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+                : 'bg-red-500/10 border-red-500/25 text-red-500'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {pdfFeedback.type === 'success' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+              <span>{pdfFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPdfFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/10 transition-colors"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-xl text-red-500 text-sm font-medium">
@@ -833,14 +1054,7 @@ export default function Treinos() {
             );
           })}
           
-          <div className="mt-24 border-t-2 border-slate-100 pt-10 text-center pb-12">
-            <div className="text-[11px] text-slate-400 font-black uppercase tracking-[0.3em] mb-4">
-              Antonio Feitoza • Nutrição Esportiva e Treinamento
-            </div>
-            <div className="text-[9px] text-slate-300 font-bold">
-              ESTE DOCUMENTO É PARTE INTEGRANTE DO PROTOCOLO DE ACOMPANHAMENTO.
-            </div>
-          </div>
+          <PrintSignatureFooter description="Protocolo de treinamento gerado digitalmente pelo sistema CRN Nutrição." />
         </div>
       </DashboardLayout>
     );

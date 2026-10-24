@@ -1,0 +1,6 @@
+{
+  "summary":  "Plano de implementação para corrigir a falha ao salvar o PDF de Avaliação Nutricional em tablets reais (Android/iPad), substituindo a dependência exclusiva do spooler de impressão nativo por geração direta de PDF em formato A4 fixo, com feedback visual de carregamento no botão selecionado e layout de impressão resiliente em qualquer resolução de tela.",
+  "updatedAt":  "2026-10-24T14:48:51.430136076Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
