@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Manrope } from "next/font/google";
 import "../globals.css";
 import { SupabaseProvider } from "@/components/supabase-provider";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -33,6 +34,7 @@ export default function PublicoLayout({
         <SupabaseProvider>
           {children}
         </SupabaseProvider>
+        <SpeedInsights />
       </body>
     </html>
   );

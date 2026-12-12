@@ -3,6 +3,7 @@ import { Manrope } from "next/font/google";
 import "../globals.css";
 import { SupabaseProvider } from "@/components/supabase-provider";
 import { SidebarProvider } from "@/components/sidebar-context";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -47,6 +48,7 @@ export default function PainelLayout({
         <SupabaseProvider>
           <SidebarProvider>{children}</SidebarProvider>
         </SupabaseProvider>
+        <SpeedInsights />
       </body>
     </html>
   );
